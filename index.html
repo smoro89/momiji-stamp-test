@@ -73,6 +73,13 @@
   <button class="sub warn" id="undoBtn">取り消す</button>
   <button class="sub" id="doneBtn">閉じる</button>
   <p class="hint" id="rCount" style="margin-top:12px"></p>
+  <p class="hint" id="rTime" style="margin-top:0;font-size:13px"></p>
+</div></div>
+
+<!-- カードを読んだ直後（サーバーの返事を待つあいだ） -->
+<div class="overlay" id="reading"><div class="card">
+  <h2>カードを読みました</h2>
+  <p>記録しています…</p>
 </div></div>
 
 <script>
@@ -177,6 +184,7 @@
 
   function showResult(r, fromCard) {
     lastId = r.id; lastName = r.name;
+    $('rTime').textContent = '';
     $('rTitle').textContent = r.name + ' さん';
     var word = r.action;
     $('rLine').innerHTML = (r.duplicate ? 'さきほど ' : '') + '<b class="' + (word === '出勤' ? 'ok' : 'ng') + '">' + word + '</b> ' + r.time + ' を記録しました。' + (r.duplicate ? '（続けてかざしたため、二重には記録していません）' : '');
@@ -228,11 +236,20 @@
 
   // カードの番号を渡して、自動で打刻する（リンクで開いたときも、画面を開いたままかざしたときも使う）
   function stampByCard(token) {
+    var t0 = Date.now();
+    show('reading', true); // サーバーの返事を待たず、すぐに「読みました」を出す
+    try { if (navigator.vibrate) navigator.vibrate(80); } catch (e) { /* 振動できない環境 */ }
     google.script.run.withSuccessHandler(function (r) {
+      show('reading', false);
       if (!r.ok) { fail(r); return; }
       showResult(r, true); load();
-    }).withFailureHandler(function () { msg('通信できませんでした。もう一度かざしてください。'); }).apiCard(token);
+      // 遅いときの原因探し用（テストのあいだだけ表示）: 全体の時間と、そのうちサーバーの処理時間
+      $('rTime').textContent = '（かざしてから表示まで ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒' + (r.ms != null ? '、うちサーバー ' + (r.ms / 1000).toFixed(1) + ' 秒' : '') + '）';
+    }).withFailureHandler(function () { show('reading', false); msg('通信できませんでした。もう一度かざしてください。'); }).apiCard(token);
   }
+
+  // しばらく使われないと、最初の1回が遅くなるので、2分ごとに軽い呼び出しをして温めておく
+  setInterval(function () { google.script.run.withSuccessHandler(function () {}).withFailureHandler(function () {}).apiPing(); }, 120000);
 
   // カードをかざして開いたとき: 自動で打刻する
   if (CARD) {
