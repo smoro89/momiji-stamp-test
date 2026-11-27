@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>出勤・退勤</title>
+<style>
+  :root { --red:#B3261E; --green:#3F7D5B; --ink:#2A2323; --gray:#6B6461; --tint:#F7ECEA; --line:#D9C5C0; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Yu Gothic","Hiragino Sans",Meiryo,sans-serif; color:var(--ink); background:#fff; -webkit-tap-highlight-color:transparent; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:14px 22px; background:#8E1B1B; color:#fff; }
+  header h1 { margin:0; font-size:22px; }
+  #clock { font-size:30px; font-weight:bold; font-variant-numeric:tabular-nums; }
+  main { padding:18px 22px 90px; max-width:1100px; margin:0 auto; }
+  .hint { color:var(--gray); margin:0 0 14px; font-size:16px; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; }
+  .person { border:2px solid var(--line); background:var(--tint); border-radius:14px; padding:14px 12px; min-height:92px; text-align:left; font:inherit; cursor:pointer; }
+  .person .n { font-size:21px; font-weight:bold; display:block; }
+  .person .s { margin-top:8px; display:inline-block; font-size:15px; padding:3px 10px; border-radius:999px; background:#fff; color:var(--gray); }
+  .person.in { border-color:var(--green); background:#E7F1EB; }
+  .person.in .s { background:var(--green); color:#fff; }
+  .overlay { position:fixed; inset:0; background:rgba(0,0,0,.45); display:none; align-items:center; justify-content:center; padding:16px; z-index:10; }
+  .overlay.show { display:flex; }
+  .card { background:#fff; border-radius:18px; padding:26px; width:100%; max-width:520px; text-align:center; }
+  .card h2 { margin:0 0 6px; font-size:30px; }
+  .card p { margin:6px 0 16px; font-size:19px; }
+  .big { display:block; width:100%; border:0; border-radius:16px; padding:26px 10px; font-size:34px; font-weight:bold; color:#fff; cursor:pointer; }
+  .big.go { background:var(--green); } .big.stop { background:var(--red); }
+  .sub { display:block; width:100%; margin-top:14px; border:2px solid var(--line); background:#fff; border-radius:14px; padding:14px; font-size:19px; color:var(--ink); cursor:pointer; }
+  .sub.warn { border-color:var(--red); color:var(--red); }
+  .row { margin:10px 0; font-size:19px; }
+  select { font-size:19px; padding:8px; border-radius:10px; border:2px solid var(--line); }
+  .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:12px; }
+  .pad button { padding:18px 0; font-size:28px; border-radius:14px; border:2px solid var(--line); background:var(--tint); cursor:pointer; }
+  #pinDots { font-size:36px; letter-spacing:12px; min-height:44px; }
+  .ok { color:var(--green); } .ng { color:var(--red); }
+  footer { position:fixed; bottom:0; left:0; right:0; background:#fff; border-top:1px solid var(--line); padding:10px 22px; font-size:16px; color:var(--gray); }
+  footer a { color:#2F5D8A; }
+  #msg { padding:10px 22px; color:var(--red); font-size:18px; display:none; }
+</style>
+</head>
+<body>
+<header><h1>🍁 出勤・退勤</h1><div id="clock">--:--</div></header>
+<div id="nfcBar" style="display:none;padding:8px 22px;background:#F4F1F0;border-bottom:1px solid var(--line);font-size:16px;">
+  <button class="sub" id="nfcBtn" style="display:inline-block;width:auto;margin:0;padding:8px 16px">NFCカードの読み取りを始める</button>
+  <span id="nfcStat" style="margin-left:10px;color:var(--gray)"></span>
+</div>
+<div id="msg"></div>
+<main>
+  <p class="hint">自分の名前をタップしてください。</p>
+  <div id="grid"></div>
+</main>
+<footer>押し忘れたときは、<a id="formLink" href="#" target="_blank">手入力のフォーム</a>から、あとで入力してください。</footer>
+
+<!-- 名前をタップしたあとの確認 -->
+<div class="overlay" id="confirm"><div class="card">
+  <h2 id="cName"></h2>
+  <p id="cInfo"></p>
+  <div id="pinBox" style="display:none">
+    <div id="pinDots"></div>
+    <div class="pad" id="pad"></div>
+  </div>
+  <button class="big go" id="goBtn">出勤</button>
+  <button class="sub" id="cancelBtn">戻る</button>
+</div></div>
+
+<!-- 打刻したあとの結果 -->
+<div class="overlay" id="result"><div class="card">
+  <h2 id="rTitle"></h2>
+  <p id="rLine"></p>
+  <div class="row" id="rBreak" style="display:none">休憩：<b id="rBreakText"></b>　<button class="sub" style="display:inline-block;width:auto;margin:0;padding:8px 16px" id="chgBtn">変更</button>
+    <div id="chgBox" style="display:none;margin-top:10px"><select id="chgSel"></select> <button class="sub" style="display:inline-block;width:auto;margin:0;padding:8px 16px" id="chgOk">決定</button></div>
+  </div>
+  <button class="sub warn" id="undoBtn">取り消す</button>
+  <button class="sub" id="doneBtn">閉じる</button>
+  <p class="hint" id="rCount" style="margin-top:12px"></p>
+</div></div>
+
+<script>
+
+  // ---- 外に置いた画面用: google.script.run の代わりに、Apps Script の doPost を呼ぶ ----
+  var EXEC_URL = 'https://script.google.com/macros/s/AKfycby4ccrjj-VfwJh5W-Dyfp0cb8cRYPtH1TZaSdYZYP28DHFItNwxA13MIUQTLapX1PqxxQ/exec';
+  function makeRunner(ok, ng) {
+    return new Proxy({}, { get: function (_, name) {
+      if (name === 'withSuccessHandler') return function (f) { return makeRunner(f, ng); };
+      if (name === 'withFailureHandler') return function (f) { return makeRunner(ok, f); };
+      return function () {
+        var args = Array.prototype.slice.call(arguments);
+        fetch(EXEC_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: String(name), args: args }) })
+          .then(function (r) { return r.json(); })
+          .then(function (j) { if (ok) ok(j); })
+          .catch(function (e) { if (ng) ng(e); });
+      };
+    } });
+  }
+  var google = { script: { get run() { return makeRunner(null, null); } } };
+  var CARD = '';
+  var people = [], formUrl = '', cur = null, pinBuf = '', lastId = null, lastName = '', timer = null, clockBase = null;
+
+  function $(id) { return document.getElementById(id); }
+  function show(id, on) { $(id).classList.toggle('show', !!on); }
+  function msg(t) { var m = $('msg'); m.textContent = t || ''; m.style.display = t ? 'block' : 'none'; }
+
+  function tickClock() {
+    if (!clockBase) return;
+    var mins = (clockBase.min + Math.floor((Date.now() - clockBase.at) / 60000)) % 1440;
+    $('clock').textContent = ('0' + Math.floor(mins / 60)).slice(-2) + ':' + ('0' + (mins % 60)).slice(-2);
+  }
+  setInterval(tickClock, 5000);
+
+  function load() {
+    google.script.run.withSuccessHandler(function (s) {
+      if (!s.ok) { msg('読み込めませんでした: ' + (s.message || '')); return; }
+      msg('');
+      people = s.people; formUrl = s.formUrl;
+      var p = s.now.split(':'); clockBase = { min: Number(p[0]) * 60 + Number(p[1]), at: Date.now() }; tickClock();
+      if (formUrl) $('formLink').href = formUrl;
+      var g = $('grid'); g.innerHTML = '';
+      people.forEach(function (x) {
+        var b = document.createElement('button');
+        b.className = 'person' + (x.state === 'in' ? ' in' : '');
+        b.innerHTML = '<span class="n"></span><span class="s"></span>';
+        b.querySelector('.n').textContent = x.name;
+        b.querySelector('.s').textContent = x.state === 'in' ? '出勤中 ' + x.since + '〜' : '未出勤';
+        b.onclick = function () { pick(x); };
+        g.appendChild(b);
+      });
+    }).withFailureHandler(function (e) { msg('通信できませんでした。電波を確認して、もう一度開いてください。'); }).apiState();
+  }
+
+  function pick(p) {
+    cur = p; pinBuf = '';
+    $('cName').textContent = p.name + ' さん';
+    var goIn = p.state === 'out';
+    $('cInfo').textContent = goIn ? 'これから出勤しますか？' : p.since + ' から出勤中です。退勤しますか？';
+    var b = $('goBtn'); b.textContent = goIn ? '出勤' : '退勤'; b.className = 'big ' + (goIn ? 'go' : 'stop');
+    $('pinBox').style.display = p.pin ? 'block' : 'none';
+    $('pinDots').textContent = '';
+    show('confirm', true);
+  }
+
+  (function buildPad() {
+    var pad = $('pad'); ['1','2','3','4','5','6','7','8','9','消','0','←'].forEach(function (k) {
+      var b = document.createElement('button'); b.textContent = k;
+      b.onclick = function () {
+        if (k === '消') pinBuf = ''; else if (k === '←') pinBuf = pinBuf.slice(0, -1); else if (pinBuf.length < 8) pinBuf += k;
+        $('pinDots').textContent = pinBuf.replace(/./g, '●');
+      };
+      pad.appendChild(b);
+    });
+  })();
+
+  $('cancelBtn').onclick = function () { show('confirm', false); };
+  $('goBtn').onclick = function () {
+    var action = cur.state === 'out' ? '出勤' : '退勤';
+    if (cur.pin && !pinBuf) { $('cInfo').textContent = 'PINを入れてください'; return; }
+    $('goBtn').disabled = true;
+    google.script.run.withSuccessHandler(function (r) {
+      $('goBtn').disabled = false;
+      if (!r.ok) { fail(r); return; }
+      show('confirm', false); showResult(r, false);
+    }).withFailureHandler(function () { $('goBtn').disabled = false; $('cInfo').textContent = '通信できませんでした。もう一度押してください。'; })
+      .apiStamp(cur.name, action, pinBuf);
+  };
+
+  function fail(r) {
+    var t = {
+      already_in: (r.name || '') + ' さんは、すでに出勤中です（' + (r.since || '') + '）。',
+      not_in: (r.name || '') + ' さんは、まだ出勤していません。',
+      bad_pin: 'PINが違います。',
+      bad_card: 'このカードは使えません。シェフに聞いてください。',
+      unknown: '名簿にいない人です。'
+    }[r.code] || ('うまくいきませんでした。' + (r.message || ''));
+    if ($('confirm').classList.contains('show')) { $('cInfo').textContent = t; pinBuf = ''; $('pinDots').textContent = ''; }
+    else { msg(t); }
+    load();
+  }
+
+  function showResult(r, fromCard) {
+    lastId = r.id; lastName = r.name;
+    $('rTitle').textContent = r.name + ' さん';
+    var word = r.action;
+    $('rLine').innerHTML = (r.duplicate ? 'さきほど ' : '') + '<b class="' + (word === '出勤' ? 'ok' : 'ng') + '">' + word + '</b> ' + r.time + ' を記録しました。' + (r.duplicate ? '（続けてかざしたため、二重には記録していません）' : '');
+    var showBreak = r.action === '退勤' && r.breakH != null;
+    $('rBreak').style.display = showBreak ? 'block' : 'none';
+    $('chgBox').style.display = 'none';
+    if (showBreak) {
+      $('rBreakText').textContent = breakLabel(r.breakH) + (r.breakKind ? '（' + r.breakKind + '）' : '');
+      var sel = $('chgSel'); sel.innerHTML = '';
+      (r.breakChoices || []).forEach(function (c) { var o = document.createElement('option'); o.textContent = c; sel.appendChild(o); });
+    }
+    $('undoBtn').style.display = 'block';
+    show('result', true);
+    var left = 60;
+    $('rCount').textContent = '';
+    clearInterval(timer);
+    timer = setInterval(function () {
+      left--;
+      if (left <= 0) { closeResult(); return; }
+      $('rCount').textContent = left + ' 秒で、一覧にもどります。';
+      if (left <= 60 - 55) { /* 取り消しの案内は変えない */ }
+    }, 1000);
+    if (!fromCard) load();
+  }
+
+  function breakLabel(h) {
+    if (h === 0) return 'なし';
+    var m = Math.round(h * 60);
+    return (m >= 60 ? Math.floor(m / 60) + '時間' : '') + (m % 60 ? (m % 60) + '分' : '');
+  }
+
+  function closeResult() { clearInterval(timer); show('result', false); load(); }
+  $('doneBtn').onclick = closeResult;
+
+  $('undoBtn').onclick = function () {
+    google.script.run.withSuccessHandler(function (r) {
+      if (r.ok) { $('rLine').innerHTML = '<b>取り消しました。</b>'; $('undoBtn').style.display = 'none'; $('rBreak').style.display = 'none'; }
+      else { $('rLine').textContent = r.code === 'too_late' ? '時間が過ぎたため、取り消せません。手入力のフォームで直してください。' : '取り消せませんでした。'; }
+    }).apiUndo(lastId, lastName);
+  };
+  $('chgBtn').onclick = function () { $('chgBox').style.display = 'block'; };
+  $('chgOk').onclick = function () {
+    var c = $('chgSel').value;
+    google.script.run.withSuccessHandler(function (r) {
+      if (r.ok) { $('rBreakText').textContent = breakLabel(r.breakH) + '（変更済み）'; $('chgBox').style.display = 'none'; }
+      else { $('rBreakText').textContent = '変更できませんでした'; }
+    }).apiSetBreak(lastId, lastName, c);
+  };
+
+  // カードの番号を渡して、自動で打刻する（リンクで開いたときも、画面を開いたままかざしたときも使う）
+  function stampByCard(token) {
+    google.script.run.withSuccessHandler(function (r) {
+      if (!r.ok) { fail(r); return; }
+      showResult(r, true); load();
+    }).withFailureHandler(function () { msg('通信できませんでした。もう一度かざしてください。'); }).apiCard(token);
+  }
+
+  // カードをかざして開いたとき: 自動で打刻する
+  if (CARD) {
+    $('grid').innerHTML = '';
+    stampByCard(CARD);
+    load();
+  } else {
+    load();
+  }
+
+  // ---------- 開いたままの画面で、カードをかざして読む（Web NFC。Android の Chrome だけ） ----------
+  function cardFromRecord(rec) {
+    try {
+      var text = new TextDecoder(rec.encoding || 'utf-8').decode(rec.data);
+      var m = text.match(/[?&]card=([0-9a-fA-F]{8,64})/);
+      if (m) return m[1];
+      if (/^[0-9a-fA-F]{16}$/.test(text.trim())) return text.trim();
+    } catch (e) { /* 読めない形式 */ }
+    return '';
+  }
+
+  // 画面が消えないようにする（読み取りは、画面がついているあいだだけ働くため）
+  var wakeLock = null;
+  function keepAwake() {
+    try {
+      if (navigator.wakeLock && (!wakeLock || wakeLock.released)) {
+        navigator.wakeLock.request('screen').then(function (l) { wakeLock = l; }).catch(function () {});
+      }
+    } catch (e) { /* 使えない環境 */ }
+  }
+
+  function nfcStatus(t, ng) { var s = $('nfcStat'); s.textContent = t; s.style.color = ng ? '#B3261E' : '#3F7D5B'; }
+
+  (function setupNfc() {
+    var bar = $('nfcBar');
+    bar.style.display = 'block';
+    var where = (window.top === window) ? '一番上の画面' : '枠の中の画面';
+    if (!('NDEFReader' in window)) {
+      $('nfcBtn').style.display = 'none';
+      nfcStatus('この画面では、NFCを直接読めません（' + where + '）。カードは、かざして開く方法で使えます。', true);
+      return;
+    }
+    $('nfcBtn').onclick = function () {
+      nfcStatus('準備中…');
+      var reader = new NDEFReader();
+      reader.scan().then(function () {
+        keepAwake();
+        document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') keepAwake(); });
+        $('nfcBtn').style.display = 'none';
+        nfcStatus('NFC：待機中（' + where + '）。カードをかざしてください。');
+        reader.onreading = function (ev) {
+          var token = '';
+          for (var i = 0; i < ev.message.records.length && !token; i++) token = cardFromRecord(ev.message.records[i]);
+          if (!token) { msg('このカードは、打刻用ではありません。'); return; }
+          msg('');
+          stampByCard(token);
+        };
+        reader.onreadingerror = function () { msg('カードをうまく読めませんでした。もう一度かざしてください。'); };
+      }).catch(function (e) {
+        nfcStatus('NFCを始められませんでした（' + where + '）: ' + (e && e.name ? e.name : '') + ' ' + (e && e.message ? e.message : ''), true);
+      });
+    };
+  })();
+</script>
+</body>
+</html>
