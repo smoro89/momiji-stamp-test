@@ -244,7 +244,8 @@
       if (!r.ok) { fail(r); return; }
       showResult(r, true); load();
       // 遅いときの原因探し用（テストのあいだだけ表示）: 全体の時間と、そのうちサーバーの処理時間
-      $('rTime').textContent = '（かざしてから表示まで ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒' + (r.ms != null ? '、うちサーバー ' + (r.ms / 1000).toFixed(1) + ' 秒' : '') + '）';
+      $('rTime').textContent = '（かざしてから表示まで ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒' + (r.ms != null ? '、うちサーバー ' + (r.ms / 1000).toFixed(1) + ' 秒' : '') + '）' +
+        (r.tm ? ' 内訳(ms): 待ち' + r.tm.lock + ' 名簿' + r.tm.roster + ' 打刻ログ' + r.tm.stamps + (r.msWrite != null ? ' 書込' + r.msWrite + ' 更新予約' + r.msSched : '') : '');
     }).withFailureHandler(function () { show('reading', false); msg('通信できませんでした。もう一度かざしてください。'); }).apiCard(token);
   }
 
