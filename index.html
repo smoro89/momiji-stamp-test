@@ -78,8 +78,8 @@
 
 <!-- カードを読んだ直後（サーバーの返事を待つあいだ） -->
 <div class="overlay" id="reading"><div class="card">
-  <h2>カードを読みました</h2>
-  <p>記録しています…</p>
+  <h2 id="rdTitle">カードを読みました</h2>
+  <p id="rdLine">記録しています…</p>
 </div></div>
 
 <script>
@@ -235,12 +235,29 @@
   };
 
   // カードの番号を渡して、自動で打刻する（リンクで開いたときも、画面を開いたままかざしたときも使う）
+  // 一度かざしたカードは「誰のカードか」をこの端末だけで覚えておき、2回目からは、返事を待たずに名前を出す
+  function cardNames() { try { return JSON.parse(localStorage.getItem('cardNames') || '{}'); } catch (e) { return {}; } }
+  function saveCardName(token, name) {
+    try { var m = cardNames(); if (name) m[token] = name; else delete m[token]; localStorage.setItem('cardNames', JSON.stringify(m)); } catch (e) { /* 覚えられない環境 */ }
+  }
+
   function stampByCard(token) {
     var t0 = Date.now();
-    show('reading', true); // サーバーの返事を待たず、すぐに「読みました」を出す
+    var known = cardNames()[token];
+    var p = known ? people.filter(function (x) { return x.name === known; })[0] : null;
+    if (p) { // 名前も、出勤か退勤かも、先に分かる → すぐに出す（「送信中」。確定したら「記録しました」に変わる）
+      $('rdTitle').textContent = p.name + ' さん';
+      $('rdLine').innerHTML = '<b class="' + (p.state === 'out' ? 'ok' : 'ng') + '">' + (p.state === 'out' ? '出勤' : '退勤') + '</b> を送信中…';
+    } else {
+      $('rdTitle').textContent = 'カードを読みました';
+      $('rdLine').textContent = '記録しています…';
+    }
+    show('reading', true); // サーバーの返事を待たず、すぐに出す
     try { if (navigator.vibrate) navigator.vibrate(80); } catch (e) { /* 振動できない環境 */ }
     google.script.run.withSuccessHandler(function (r) {
       show('reading', false);
+      if (r.ok && r.name) saveCardName(token, r.name);
+      if (!r.ok && r.code === 'bad_card') saveCardName(token, null); // 無効になったカードは、忘れる
       if (!r.ok) { fail(r); return; }
       showResult(r, true); load();
       // 遅いときの原因探し用（テストのあいだだけ表示）: 全体の時間と、そのうちサーバーの処理時間
