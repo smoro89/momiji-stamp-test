@@ -134,7 +134,42 @@
     }).withFailureHandler(function (e) { msg('通信できませんでした。電波を確認して、もう一度開いてください。'); }).apiState();
   }
 
+  // ---------- 音（出勤＝高く上がる3音、退勤＝低く下がる2音、エラー＝低いブザー、続けてかざした＝短い1音） ----------
+  var audioCtx = null, soundedAction = null;
+  function ensureAudio() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    } catch (e) { return null; }
+  }
+  function playSound(kind) {
+    var ctx = ensureAudio();
+    if (!ctx) return;
+    var notes = {
+      '出勤': { wave: 'sine', seq: [[523.25, 0.12], [659.25, 0.12], [783.99, 0.28]] },   // ド・ミ・ソ
+      '退勤': { wave: 'triangle', seq: [[587.33, 0.16], [392.0, 0.34]] },                 // レ → ソ（下がる）
+      'error': { wave: 'sawtooth', seq: [[196, 0.18], [147, 0.3]] },
+      'dup': { wave: 'sine', seq: [[880, 0.09]] }
+    }[kind];
+    if (!notes) return;
+    var t = ctx.currentTime + 0.02;
+    notes.seq.forEach(function (n) {
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = notes.wave; o.frequency.value = n[0];
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(kind === 'error' ? 0.18 : 0.32, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + n[1]);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(t); o.stop(t + n[1] + 0.02);
+      t += n[1];
+    });
+  }
+
   function pick(p) {
+    ensureAudio();
     cur = p; pinBuf = '';
     $('cName').textContent = p.name + ' さん';
     var goIn = p.state === 'out';
@@ -170,6 +205,7 @@
   };
 
   function fail(r) {
+    soundedAction = null; playSound('error');
     var t = {
       already_in: (r.name || '') + ' さんは、すでに出勤中です（' + (r.since || '') + '）。',
       not_in: (r.name || '') + ' さんは、まだ出勤していません。',
@@ -184,6 +220,9 @@
 
   function showResult(r, fromCard) {
     lastId = r.id; lastName = r.name;
+    // 音: 先に鳴らした（予想した）操作と同じなら、もう鳴らさない。違っていたら、正しい音を鳴らす
+    if (r.duplicate) playSound('dup'); else if (r.action !== soundedAction) playSound(r.action);
+    soundedAction = null;
     $('rTime').textContent = '';
     $('rTitle').textContent = r.name + ' さん';
     var word = r.action;
@@ -241,10 +280,17 @@
     try { var m = cardNames(); if (name) m[token] = name; else delete m[token]; localStorage.setItem('cardNames', JSON.stringify(m)); } catch (e) { /* 覚えられない環境 */ }
   }
 
+  var lastCard = { token: '', at: 0 };
   function stampByCard(token) {
     var t0 = Date.now();
     var known = cardNames()[token];
     var p = known ? people.filter(function (x) { return x.name === known; })[0] : null;
+    // 60秒以内に同じカードをもう一度かざしたときは、サーバーが「二重」として扱うので、先回りの表示と音は出さない
+    var again = lastCard.token === token && Date.now() - lastCard.at < 60000;
+    lastCard = { token: token, at: Date.now() };
+    if (again) p = null;
+    soundedAction = null;
+    if (p) { soundedAction = p.state === 'out' ? '出勤' : '退勤'; playSound(soundedAction); }
     if (p) { // 名前も、出勤か退勤かも、先に分かる → すぐに出す（「送信中」。確定したら「記録しました」に変わる）
       $('rdTitle').textContent = p.name + ' さん';
       $('rdLine').innerHTML = '<b class="' + (p.state === 'out' ? 'ok' : 'ng') + '">' + (p.state === 'out' ? '出勤' : '退勤') + '</b> を送信中…';
@@ -263,7 +309,7 @@
       // 遅いときの原因探し用（テストのあいだだけ表示）: 全体の時間と、そのうちサーバーの処理時間
       $('rTime').textContent = '（かざしてから表示まで ' + ((Date.now() - t0) / 1000).toFixed(1) + ' 秒' + (r.ms != null ? '、うちサーバー ' + (r.ms / 1000).toFixed(1) + ' 秒' : '') + '）' +
         (r.tm ? ' 内訳(ms): 待ち' + r.tm.lock + ' 名簿' + r.tm.roster + ' 打刻ログ' + r.tm.stamps + (r.msWrite != null ? ' 書込' + r.msWrite + ' 更新予約' + r.msSched : '') : '');
-    }).withFailureHandler(function () { show('reading', false); msg('通信できませんでした。もう一度かざしてください。'); }).apiCard(token);
+    }).withFailureHandler(function () { show('reading', false); soundedAction = null; playSound('error'); msg('通信できませんでした。もう一度かざしてください。'); }).apiCard(token);
   }
 
   // しばらく使われないと、最初の1回が遅くなるので、2分ごとに軽い呼び出しをして温めておく
@@ -311,6 +357,8 @@
       return;
     }
     $('nfcBtn').onclick = function () {
+      ensureAudio(); // 音を鳴らすには、この「押す操作」のときに用意しておく必要がある
+      playSound('dup'); // 音量の確認を兼ねて、短く1回鳴らす
       nfcStatus('準備中…');
       var reader = new NDEFReader();
       reader.scan().then(function () {
